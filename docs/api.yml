@@ -1,0 +1,1295 @@
+openapi: 3.0.3
+info:
+  title: ms-reportes
+  version: 1.2.0-borrador
+  description: 'Registro y vinculación de reportes, catálogo de zonas y luminarias, prioridad, estado público y
+    anulación. Es la fuente de verdad del estado del reporte.
+
+
+    Solo el BFF llama a este servicio, por la red interna de Docker. El servicio no valida tokens: el BFF ya validó
+    el token y el rol, y envía la identidad en las cabeceras X-Usuario-Id, X-Usuario-Rol y X-Correlation-Id (ADR-0016).
+    Las operaciones protegidas responden 403 si falta la identidad o si el rol no puede actuar sobre ese recurso.
+    Los errores usan el esquema Error.
+
+
+    BORRADOR generado a partir de docs/04-seeds/queries-actions (v1.1). Las rutas, entradas, respuestas y errores
+    salen de ese documento; los nombres de campos y los formatos de error son propuestas por confirmar con el equipo.
+    Cada operación indica su origen (x-origen) y los roles que la usan (x-roles, según la matriz de seguridad-y-privacidad.md).'
+  license:
+    name: Ver LICENSE del repositorio
+servers:
+- url: http://ms-reportes:8080
+  description: Red interna de Docker (solo el BFF lo llama)
+tags:
+- name: Luminarias
+- name: Reportes
+- name: Fotos
+- name: Catálogo
+- name: Salud
+paths:
+  /luminarias/cercanas:
+    get:
+      operationId: buscarLuminariasCercanas
+      tags:
+      - Luminarias
+      summary: Buscar luminarias cercanas
+      x-origen: Query 1 · JS 1.1, JS 2.1
+      x-roles:
+      - CIUDADANO
+      - OPERADOR
+      - SUPERVISOR
+      description: Consulta pública. Luminarias a 30 m o menos del punto, de la más cercana a la más lejana (RF-20).
+      parameters:
+      - name: lat
+        in: query
+        required: true
+        schema:
+          type: number
+          minimum: -90
+          maximum: 90
+      - name: lon
+        in: query
+        required: true
+        schema:
+          type: number
+          minimum: -180
+          maximum: 180
+      - $ref: '#/components/parameters/UsuarioIdOpcional'
+      - $ref: '#/components/parameters/UsuarioRolOpcional'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Luminarias a 30 m o menos; lista vacía si no hay coincidencias
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LuminariaCandidata'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+  /luminarias/buscar:
+    get:
+      operationId: buscarLuminariasPorReferencia
+      tags:
+      - Luminarias
+      summary: Buscar luminarias por referencia
+      x-origen: Query 2 · JS 2.1, JS 2.2
+      x-roles:
+      - OPERADOR
+      - SUPERVISOR
+      description: Se indica una de las tres referencias. Si el geocodificador falla, busca por las referencias
+        del catálogo.
+      parameters:
+      - name: direccion
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: barrio
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: cruce
+        in: query
+        required: false
+        schema:
+          type: string
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Candidatas para confirmar con la persona
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LuminariaCandidata'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+  /reportes/lote:
+    get:
+      operationId: consultarReportesEnLote
+      tags:
+      - Reportes
+      summary: Consultar el detalle de varios reportes
+      x-origen: Composición del BFF · Query 7 (JS 3.1), Query 8 (JS 5.1), consola del operador (JS 2.2)
+      x-roles:
+      - OPERADOR
+      - TECNICO
+      - SUPERVISOR
+      - AUDITOR
+      description: 'La usa el BFF para componer respuestas: por ejemplo, la jornada del técnico junta las paradas
+        de ms-operaciones con este detalle (ADR-0004). Los radicados desconocidos se omiten; la respuesta conserva
+        el orden pedido.'
+      parameters:
+      - name: radicados
+        in: query
+        required: true
+        style: form
+        explode: false
+        description: Radicados separados por coma, máximo 100
+        schema:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Radicado'
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Detalle de los radicados encontrados
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReporteDetalle'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+  /reportes/sin-luminaria:
+    get:
+      operationId: revisarReportesSinLuminaria
+      tags:
+      - Reportes
+      summary: Revisar reportes sin luminaria
+      x-origen: Query 5 · JS 2.2
+      x-roles:
+      - OPERADOR
+      parameters:
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Bandeja del operador
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReporteSinLuminaria'
+        '403':
+          $ref: '#/components/responses/403'
+  /reportes/{radicado}:
+    get:
+      operationId: consultarRadicado
+      tags:
+      - Reportes
+      summary: Consultar un radicado
+      x-origen: Query 3 · JS 1.2
+      x-roles:
+      - CIUDADANO
+      - OPERADOR
+      - SUPERVISOR
+      description: 'Consulta pública: solo estado, fecha del último cambio y novedad (RF-05). Un vinculado muestra
+        el estado de su principal. Nunca devuelve datos de contacto. El límite por IP lo aplica el BFF.'
+      parameters:
+      - $ref: '#/components/parameters/Radicado'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Estado público del reporte (para un vinculado, el de su principal)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EstadoPublico'
+        '404':
+          $ref: '#/components/responses/404'
+  /reportes:
+    get:
+      operationId: filtrarReportes
+      tags:
+      - Reportes
+      summary: Filtrar reportes
+      x-origen: Query 4 · JS 2.2, JS 4.2
+      x-roles:
+      - OPERADOR
+      - SUPERVISOR
+      parameters:
+      - name: zona
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Código de la zona (comuna)
+      - name: estado
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/EstadoReporte'
+      - name: prioridad
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Prioridad'
+      - name: pagina
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: tamano
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Reportes que cumplen los filtros, de mayor a menor prioridad y luego por vencimiento
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginaReportes'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+    post:
+      operationId: registrarFalla
+      tags:
+      - Reportes
+      summary: Registrar una falla
+      x-origen: Action 1 · JS 1.1, JS 2.1
+      x-roles:
+      - CIUDADANO
+      - OPERADOR
+      description: 'Siempre recibe su propio radicado (RF-04, RF-20). Queda VINCULADO si se confirma una luminaria
+        con principal activo; si no, queda PRINCIPAL en RECIBIDO. Si la persona no sabe cuál es (eleccion = no_se)
+        queda principal con la luminaria pendiente de identificar y entra a la bandeja del operador.
+
+
+        Prioridad: EMERGENCIA si el tipo de falla tiene riesgo eléctrico; si no, ALTA por reincidencia (un cierre
+        de esa luminaria hace 30 días o menos crea un principal nuevo marcado como reincidencia) y NORMAL en el
+        resto. Si llega un vinculado a un principal en REPARADO, la visita queda con alerta para el auditor.
+
+
+        Publica ReporteRegistrado (y ReportePriorizado si cambia la prioridad de un principal existente). Sin X-Usuario-Id
+        es el canal del ciudadano: el BFF ya verificó el captcha y el límite por IP. Con X-Usuario-Id es el canal
+        asistido de un OPERADOR, que queda como creado_por.'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/UsuarioIdOpcional'
+      - $ref: '#/components/parameters/UsuarioRolOpcional'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegistroReporte'
+      responses:
+        '201':
+          description: Reporte registrado con su propio radicado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReporteRegistrado'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+        '409':
+          description: La Idempotency-Key ya se usó con otros datos (codigo IDEMPOTENCIA_CONFLICTO)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /reportes/{radicado}/vincular:
+    post:
+      operationId: vincularReportes
+      tags:
+      - Reportes
+      summary: Vincular reportes existentes
+      x-origen: Action 2 · JS 2.2
+      x-roles:
+      - OPERADOR
+      - SUPERVISOR
+      description: Publica ReporteVinculado (y ReportePriorizado si cambia).
+      parameters:
+      - $ref: '#/components/parameters/Radicado'
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Vinculacion'
+      responses:
+        '200':
+          description: Vínculo creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VinculoResultado'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          $ref: '#/components/responses/409'
+  /reportes/{radicado}/desvincular:
+    post:
+      operationId: separarReporte
+      tags:
+      - Reportes
+      summary: Separar un reporte
+      x-origen: Action 3 · JS 2.2
+      x-roles:
+      - OPERADOR
+      - SUPERVISOR
+      description: Publica ReporteDesvinculado.
+      parameters:
+      - $ref: '#/components/parameters/Radicado'
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Desvinculacion'
+      responses:
+        '200':
+          description: Reporte separado; queda principal en RECIBIDO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RadicadoEstado'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          $ref: '#/components/responses/409'
+  /reportes/{radicado}/luminaria:
+    put:
+      operationId: identificarLuminaria
+      tags:
+      - Reportes
+      summary: Identificar la luminaria
+      x-origen: Action 4 · JS 2.2
+      x-roles:
+      - OPERADOR
+      - SUPERVISOR
+      description: Si la luminaria ya tiene un principal activo responde 409 con su radicado; el operador confirma
+        con vincular. Publica LuminariaIdentificada.
+      parameters:
+      - $ref: '#/components/parameters/Radicado'
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentificarLuminaria'
+      responses:
+        '200':
+          description: Luminaria asociada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LuminariaIdentificada'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          description: Estado incompatible (Error) o la luminaria ya tiene un principal activo (ConflictoPrincipal)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ConflictoPrincipal'
+                - $ref: '#/components/schemas/Error'
+  /reportes/{radicado}/anular:
+    post:
+      operationId: anularPrincipal
+      tags:
+      - Reportes
+      summary: Anular un principal
+      x-origen: Action 5 · JS 2.2, JS 4.2
+      x-roles:
+      - OPERADOR
+      - SUPERVISOR
+      description: 'Solo un principal en RECIBIDO o PROGRAMADO. Pasa a ANULADO con el motivo. Sin radicado_a_promover,
+        sus vinculados se anulan con el mismo motivo. Con radicado_a_promover (la falla sí es real), ese vinculado
+        queda como principal en RECIBIDO con la misma luminaria y los demás vinculados pasan a él; todo en una sola
+        transacción.
+
+
+        Publica ReporteAnulado (con los vinculados anulados) y, si hubo promoción, ReporteDesvinculado del promovido
+        y ReporteVinculado por cada vinculado que pasa a él. Si había una orden activa, ms-operaciones la cancela
+        (saga 4).'
+      parameters:
+      - $ref: '#/components/parameters/Radicado'
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Anulacion'
+      responses:
+        '200':
+          description: Reporte anulado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnulacionResultado'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          description: El principal no está en RECIBIDO o PROGRAMADO, o radicado_a_promover no es un vinculado suyo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /reportes/{radicado}/prioridad:
+    put:
+      operationId: reclasificarPrioridad
+      tags:
+      - Reportes
+      summary: Reclasificar prioridad
+      x-origen: Action 6 · JS 4.2
+      x-roles:
+      - SUPERVISOR
+      description: Publica ReportePriorizado.
+      parameters:
+      - $ref: '#/components/parameters/Radicado'
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CambioPrioridad'
+      responses:
+        '200':
+          description: Prioridad y vencimiento actualizados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrioridadResultado'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+        '404':
+          $ref: '#/components/responses/404'
+        '409':
+          $ref: '#/components/responses/409'
+  /reportes/fotos/url:
+    post:
+      operationId: pedirUrlFotoReferencia
+      tags:
+      - Fotos
+      summary: Pedir URL para la foto de referencia
+      x-origen: Action 18 · JS 1.1
+      x-roles:
+      - CIUDADANO
+      description: Sube a pendientes/referencias/{clave}. Si el reporte nunca se registra, la regla de ciclo de
+        vida borra la foto a los 7 días (saga 7). El límite por IP lo aplica el BFF.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitudUrlFotoReferencia'
+      responses:
+        '200':
+          description: Clave temporal y URL firmada (5 minutos)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UrlFirmada'
+        '400':
+          $ref: '#/components/responses/400'
+  /zonas:
+    get:
+      operationId: listarZonas
+      tags:
+      - Catálogo
+      summary: Listar zonas
+      x-origen: Catálogo · JS 2.2, JS 4.2, JS 6.1
+      x-roles:
+      - OPERADOR
+      - SUPERVISOR
+      - AUDITOR
+      - ADMINISTRADOR
+      description: Zonas (comunas) para los filtros de la consola, del tablero y de las rutas.
+      parameters:
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Zonas ordenadas por código
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Zona'
+        '403':
+          $ref: '#/components/responses/403'
+  /catalogo/importaciones:
+    post:
+      operationId: importarCatalogo
+      tags:
+      - Catálogo
+      summary: Importar el catálogo
+      x-origen: Action 17 · JS 6.1
+      x-roles:
+      - ADMINISTRADOR
+      description: CSV de postes y luminarias o GeoJSON de zonas. Si falla la validación indica la fila y el motivo
+        (campo detalle).
+      parameters:
+      - $ref: '#/components/parameters/UsuarioId'
+      - $ref: '#/components/parameters/UsuarioRol'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ImportacionCatalogo'
+      responses:
+        '200':
+          description: Cantidades creadas y actualizadas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportacionResultado'
+        '400':
+          $ref: '#/components/responses/400'
+        '403':
+          $ref: '#/components/responses/403'
+  /ping:
+    get:
+      operationId: ping
+      tags:
+      - Salud
+      summary: 'Liveness: el proceso está vivo'
+      responses:
+        '200':
+          description: Vivo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  estado:
+                    type: string
+                    enum:
+                    - ok
+  /health:
+    get:
+      operationId: health
+      tags:
+      - Salud
+      summary: 'Readiness: el servicio y sus dependencias están listos'
+      description: Comprueba sus dependencias (base de datos, Redis o S3). El compose lo usa como healthcheck (ADR-0016).
+      responses:
+        '200':
+          description: Listo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Estado'
+        '503':
+          description: Una dependencia no responde
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Estado'
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        codigo:
+          type: string
+          description: Código corto del error, por ejemplo ESTADO_INCOMPATIBLE
+        mensaje:
+          type: string
+          description: Explicación para la persona usuaria
+        detalle:
+          type: string
+          description: Fila, campo o dato que causó el error (opcional)
+      required:
+      - codigo
+      - mensaje
+      description: 'Formato común de error (ADR-0016). Algunos códigos: DATOS_INVALIDOS, RADICADO_DESCONOCIDO, LUMINARIA_DESCONOCIDA,
+        ESTADO_INCOMPATIBLE, LUMINARIA_CON_PRINCIPAL_ACTIVO, IDEMPOTENCIA_CONFLICTO, IDENTIDAD_AUSENTE, ROL_NO_AUTORIZADO.'
+      example:
+        codigo: ESTADO_INCOMPATIBLE
+        mensaje: Solo se puede anular un reporte RECIBIDO o PROGRAMADO.
+        detalle: 'estado actual: REPARADO'
+    Prioridad:
+      type: string
+      enum:
+      - EMERGENCIA
+      - ALTA
+      - NORMAL
+    EstadoReporte:
+      type: string
+      enum:
+      - RECIBIDO
+      - PROGRAMADO
+      - REPARADO
+      - CERRADO
+      - ANULADO
+    TipoReporte:
+      type: string
+      enum:
+      - PRINCIPAL
+      - VINCULADO
+    Canal:
+      type: string
+      enum:
+      - WEB
+      - MOVIL
+      - TELEFONO
+      - PRESENCIAL
+    Ubicacion:
+      type: object
+      properties:
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+        lon:
+          type: number
+          minimum: -180
+          maximum: 180
+      required:
+      - lat
+      - lon
+    LuminariaCandidata:
+      type: object
+      properties:
+        luminaria_codigo:
+          type: string
+        poste_codigo:
+          type: string
+        ubicacion:
+          $ref: '#/components/schemas/Ubicacion'
+        distancia_m:
+          type: number
+          description: Distancia al punto consultado (solo en búsqueda por cercanía)
+        tiene_principal_activo:
+          type: boolean
+        radicado_principal:
+          type: string
+          description: Radicado del principal activo. Solo aparece con sesión (operador o supervisor); el ciudadano
+            sin sesión ve tiene_principal_activo pero no el radicado, que es la llave para consultar un reporte.
+      required:
+      - luminaria_codigo
+      - poste_codigo
+      - tiene_principal_activo
+    EstadoPublico:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        estado:
+          $ref: '#/components/schemas/EstadoReporte'
+        ultimo_cambio:
+          type: string
+          format: date-time
+        novedad:
+          type: string
+          description: Novedad visible para la persona, si la hay
+          nullable: true
+      required:
+      - radicado
+      - estado
+      - ultimo_cambio
+      example:
+        radicado: AP-2026-7F3K9Q
+        estado: PROGRAMADO
+        ultimo_cambio: '2026-11-19T08:12:00-05:00'
+        novedad: En espera de material
+    ReporteResumen:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        luminaria_codigo:
+          type: string
+          nullable: true
+        tipo:
+          $ref: '#/components/schemas/TipoReporte'
+        zona:
+          type: string
+          description: Código de la zona
+        estado:
+          $ref: '#/components/schemas/EstadoReporte'
+        prioridad:
+          $ref: '#/components/schemas/Prioridad'
+        vence_en:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - radicado
+      - tipo
+      - estado
+      - prioridad
+    ReporteSinLuminaria:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        ubicacion:
+          $ref: '#/components/schemas/Ubicacion'
+        referencias:
+          type: string
+          description: Direcciones o referencias dadas por la persona
+      required:
+      - radicado
+      - ubicacion
+    Contacto:
+      type: object
+      properties:
+        telefono:
+          type: string
+        correo:
+          type: string
+          format: email
+        acepta_aviso_privacidad:
+          type: boolean
+          description: Obligatorio para guardar el contacto (Ley 1581)
+        acepta_avisos:
+          type: boolean
+          description: Autoriza avisos de cambio de estado (RF-32, propuesto)
+      required:
+      - acepta_aviso_privacidad
+    RegistroReporte:
+      type: object
+      properties:
+        ubicacion:
+          $ref: '#/components/schemas/Ubicacion'
+        tipo_falla:
+          $ref: '#/components/schemas/TipoFalla'
+        canal:
+          $ref: '#/components/schemas/Canal'
+        eleccion:
+          type: string
+          enum:
+          - luminaria_confirmada
+          - otra
+          - no_se
+          description: 'luminaria_confirmada: la persona confirmó una luminaria de la lista. otra: eligió una luminaria
+            distinta de la sugerida. no_se: no sabe cuál es; queda pendiente de identificar.'
+        luminaria_codigo:
+          type: string
+          description: Obligatorio si eleccion es luminaria_confirmada u otra; se ignora si es no_se. Sin él responde
+            400.
+        descripcion:
+          type: string
+          maxLength: 500
+        foto_referencia_clave:
+          type: string
+          description: Clave obtenida con POST /reportes/fotos/url
+        contacto:
+          $ref: '#/components/schemas/Contacto'
+      required:
+      - ubicacion
+      - tipo_falla
+      - canal
+      - eleccion
+      example:
+        ubicacion:
+          lat: 3.4372
+          lon: -76.5225
+        tipo_falla: APAGADA
+        canal: MOVIL
+        eleccion: luminaria_confirmada
+        luminaria_codigo: LUM-0381-A
+        descripcion: Lleva tres noches apagada
+        contacto:
+          correo: vecina@example.com
+          acepta_aviso_privacidad: true
+          acepta_avisos: true
+    ReporteRegistrado:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        tipo:
+          $ref: '#/components/schemas/TipoReporte'
+      required:
+      - radicado
+      - tipo
+      example:
+        radicado: AP-2026-7F3K9Q
+        tipo: VINCULADO
+    Vinculacion:
+      type: object
+      properties:
+        radicado_principal:
+          allOf:
+          - $ref: '#/components/schemas/Radicado'
+          description: Radicado del reporte principal
+      required:
+      - radicado_principal
+    VinculoResultado:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        radicado_principal:
+          type: string
+      required:
+      - radicado
+      - radicado_principal
+    Desvinculacion:
+      type: object
+      properties:
+        luminaria_codigo:
+          type: string
+          description: 'Opcional: luminaria correcta, si el operador la indica'
+    RadicadoEstado:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        estado:
+          $ref: '#/components/schemas/EstadoReporte'
+      required:
+      - radicado
+      - estado
+    IdentificarLuminaria:
+      type: object
+      properties:
+        luminaria_codigo:
+          type: string
+      required:
+      - luminaria_codigo
+    LuminariaIdentificada:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        luminaria_codigo:
+          type: string
+      required:
+      - radicado
+      - luminaria_codigo
+    ConflictoPrincipal:
+      description: Error con el radicado del principal activo de esa luminaria. codigo = LUMINARIA_CON_PRINCIPAL_ACTIVO.
+      allOf:
+      - $ref: '#/components/schemas/Error'
+      - type: object
+        properties:
+          radicado_principal:
+            allOf:
+            - $ref: '#/components/schemas/Radicado'
+            description: Principal activo; el operador confirma con vincular
+        required:
+        - radicado_principal
+      example:
+        codigo: LUMINARIA_CON_PRINCIPAL_ACTIVO
+        mensaje: Esa luminaria ya tiene un reporte activo. Confirme si es la misma falla para vincularlo.
+        radicado_principal: AP-2026-K2M8QD
+    Anulacion:
+      type: object
+      properties:
+        motivo:
+          $ref: '#/components/schemas/MotivoAnulacion'
+        radicado_a_promover:
+          allOf:
+          - $ref: '#/components/schemas/Radicado'
+          description: 'Opcional: vinculado de este principal que pasa a ser el principal'
+      required:
+      - motivo
+    AnulacionResultado:
+      type: object
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        estado:
+          $ref: '#/components/schemas/EstadoReporte'
+        motivo:
+          $ref: '#/components/schemas/MotivoAnulacion'
+        vinculados_anulados:
+          type: array
+          items:
+            $ref: '#/components/schemas/Radicado'
+        radicado_promovido:
+          type: string
+          nullable: true
+      required:
+      - radicado
+      - estado
+      - motivo
+      - vinculados_anulados
+    CambioPrioridad:
+      type: object
+      properties:
+        prioridad:
+          $ref: '#/components/schemas/Prioridad'
+        motivo:
+          type: string
+      required:
+      - prioridad
+      - motivo
+    PrioridadResultado:
+      type: object
+      properties:
+        prioridad:
+          $ref: '#/components/schemas/Prioridad'
+        vence_en:
+          type: string
+          format: date-time
+      required:
+      - prioridad
+      - vence_en
+    ImportacionCatalogo:
+      type: object
+      properties:
+        tipo:
+          type: string
+          enum:
+          - POSTES_LUMINARIAS_CSV
+          - ZONAS_GEOJSON
+        archivo:
+          type: string
+          format: binary
+      required:
+      - tipo
+      - archivo
+    ImportacionResultado:
+      type: object
+      properties:
+        creados:
+          type: integer
+        actualizados:
+          type: integer
+      required:
+      - creados
+      - actualizados
+    SolicitudUrlFotoReferencia:
+      type: object
+      properties:
+        tipo_contenido:
+          type: string
+          description: Por ejemplo image/jpeg
+        sha256:
+          type: string
+          pattern: ^[a-fA-F0-9]{64}$
+      required:
+      - tipo_contenido
+      - sha256
+    UrlFirmada:
+      type: object
+      properties:
+        clave:
+          type: string
+          description: Clave del objeto en S3; es lo único que se guarda en la base
+        url_subida:
+          type: string
+          format: uri
+          description: URL firmada, válida 5 minutos
+        expira_en:
+          type: string
+          format: date-time
+      required:
+      - clave
+      - url_subida
+    Estado:
+      type: object
+      properties:
+        estado:
+          type: string
+          enum:
+          - ok
+          - degradado
+        dependencias:
+          type: object
+          additionalProperties:
+            type: string
+      required:
+      - estado
+    Radicado:
+      type: string
+      pattern: ^AP-\d{4}-[0-9A-Z]{6}$
+      example: AP-2026-7F3K9Q
+    TipoFalla:
+      type: string
+      enum:
+      - APAGADA
+      - INTERMITENTE
+      - ENCENDIDA_DE_DIA
+      - POSTE_CAIDO
+      - CABLES_EXPUESTOS
+      - CHISPAS
+      - OTRA
+      description: 'POSTE_CAIDO, CABLES_EXPUESTOS y CHISPAS tienen riesgo eléctrico: prioridad EMERGENCIA.'
+    MotivoAnulacion:
+      type: string
+      enum:
+      - REPORTE_FALSO
+      - FUERA_DE_JURISDICCION
+      - LUMINARIA_FUNCIONANDO
+    PaginaReportes:
+      type: object
+      properties:
+        elementos:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReporteResumen'
+        pagina:
+          type: integer
+        tamano:
+          type: integer
+        total:
+          type: integer
+      required:
+      - elementos
+      - pagina
+      - tamano
+      - total
+    ReporteDetalle:
+      type: object
+      description: Detalle interno de un reporte. Nunca incluye datos de contacto (Ley 1581).
+      properties:
+        radicado:
+          $ref: '#/components/schemas/Radicado'
+        tipo:
+          $ref: '#/components/schemas/TipoReporte'
+        radicado_principal:
+          type: string
+          nullable: true
+          description: Solo si es VINCULADO
+        estado:
+          allOf:
+          - $ref: '#/components/schemas/EstadoReporte'
+          description: Para un vinculado, el de su principal
+        prioridad:
+          allOf:
+          - $ref: '#/components/schemas/Prioridad'
+          description: Para un vinculado, la de su principal
+        vence_en:
+          type: string
+          format: date-time
+          nullable: true
+        tipo_falla:
+          $ref: '#/components/schemas/TipoFalla'
+        descripcion:
+          type: string
+          nullable: true
+        canal:
+          $ref: '#/components/schemas/Canal'
+        luminaria_codigo:
+          type: string
+          nullable: true
+          description: Nulo si está pendiente de identificar
+        poste_codigo:
+          type: string
+          nullable: true
+        direccion:
+          type: string
+          nullable: true
+        barrio:
+          type: string
+          nullable: true
+        zona:
+          type: string
+          nullable: true
+          description: Código de la zona
+        ubicacion:
+          $ref: '#/components/schemas/Ubicacion'
+        novedad:
+          type: string
+          nullable: true
+        cantidad_vinculados:
+          type: integer
+          minimum: 0
+        reincidencia_de:
+          type: string
+          nullable: true
+          description: Radicado del reporte cerrado anterior
+        tiene_foto_referencia:
+          type: boolean
+        creado_en:
+          type: string
+          format: date-time
+      required:
+      - radicado
+      - tipo
+      - estado
+      - prioridad
+      - tipo_falla
+      - ubicacion
+      - cantidad_vinculados
+      - creado_en
+      example:
+        radicado: AP-2026-K2M8QD
+        tipo: PRINCIPAL
+        radicado_principal: null
+        estado: PROGRAMADO
+        prioridad: ALTA
+        vence_en: '2026-11-20T07:40:00-05:00'
+        tipo_falla: APAGADA
+        descripcion: Frente al parque, lado norte
+        canal: TELEFONO
+        luminaria_codigo: LUM-0381-A
+        poste_codigo: P-0381
+        direccion: 'Calle 5 # 38-20'
+        barrio: San Fernando
+        zona: C19
+        ubicacion:
+          lat: 3.4372
+          lon: -76.5225
+        novedad: null
+        cantidad_vinculados: 5
+        reincidencia_de: null
+        tiene_foto_referencia: false
+        creado_en: '2026-11-19T07:40:00-05:00'
+    Zona:
+      type: object
+      properties:
+        codigo:
+          type: string
+        nombre:
+          type: string
+      required:
+      - codigo
+      - nombre
+      example:
+        codigo: C19
+        nombre: Comuna 19
+  responses:
+    '400':
+      description: Datos inválidos
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '403':
+      description: Falta la identidad o el rol no puede hacer esta operación sobre este recurso
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '404':
+      description: Recurso desconocido
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '409':
+      description: Estado, versión o asignación incompatible
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  parameters:
+    UsuarioId:
+      name: X-Usuario-Id
+      in: header
+      required: true
+      description: sub del token de Keycloak, puesto por el BFF (ADR-0016)
+      schema:
+        type: string
+    UsuarioIdOpcional:
+      name: X-Usuario-Id
+      in: header
+      required: false
+      description: Presente solo si la petición viene de un usuario con sesión (canal asistido)
+      schema:
+        type: string
+    UsuarioRol:
+      name: X-Usuario-Rol
+      in: header
+      required: true
+      description: Rol con el que actúa el usuario, puesto por el BFF (ADR-0016)
+      schema:
+        type: string
+        enum:
+        - CIUDADANO
+        - OPERADOR
+        - TECNICO
+        - SUPERVISOR
+        - AUDITOR
+        - ADMINISTRADOR
+    UsuarioRolOpcional:
+      name: X-Usuario-Rol
+      in: header
+      required: false
+      description: Presente solo si la petición viene de un usuario con sesión (canal asistido)
+      schema:
+        type: string
+        enum:
+        - CIUDADANO
+        - OPERADOR
+        - TECNICO
+        - SUPERVISOR
+        - AUDITOR
+        - ADMINISTRADOR
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Id de la operación completa; se copia en el correlation_id de los eventos y en los logs
+      schema:
+        type: string
+        format: uuid
+    Radicado:
+      name: radicado
+      in: path
+      required: true
+      description: Radicado del reporte. No es consecutivo, para que no se pueda adivinar el de otra persona.
+      schema:
+        type: string
+        pattern: ^AP-\d{4}-[0-9A-Z]{6}$
+        example: AP-2026-7F3K9Q
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: UUID que genera el cliente por cada formulario. Si la respuesta se pierde y el cliente reintenta
+        con la misma clave, recibe el mismo radicado en vez de crear otro. El BFF la reenvía sin cambios.
+      schema:
+        type: string
+        format: uuid
