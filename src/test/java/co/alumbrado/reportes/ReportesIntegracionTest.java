@@ -48,7 +48,8 @@ import org.testcontainers.utility.DockerImageName;
  */
 @SpringBootTest(properties = {
         "spring.flyway.locations=classpath:db/migration,classpath:db/datos-prueba",
-        "eventos.publicador.activo=false"
+        "eventos.publicador.activo=false",
+        "eventos.consumo.activo=false"
 })
 @AutoConfigureMockMvc
 @Testcontainers

@@ -9,7 +9,7 @@ RED      := ms-reportes_default
 export
 
 .DEFAULT_GOAL := ayuda
-.PHONY: ayuda start stop build clean test logs migrate recargar psql redis-cli
+.PHONY: ayuda start stop build clean test logs migrate recargar psql redis-cli evento
 
 ayuda: ## Muestra esta ayuda
 	@grep -hE '^[a-z-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk 'BEGIN {FS = ":.*## "}; {printf "  make %-10s %s\n", $$1, $$2}'
@@ -55,3 +55,6 @@ psql: ## Abre una consola SQL en db-reportes
 
 redis-cli: ## Abre redis-cli (por ejemplo: XRANGE eventos.reportes - +)
 	docker compose exec redis-eventos redis-cli
+
+evento: ## Publica un evento de prueba de ms-operaciones: make evento E="ruta 1 100"
+	./dev/eventos/publicar.sh $(E)

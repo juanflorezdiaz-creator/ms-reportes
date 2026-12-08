@@ -23,6 +23,7 @@ Solo **Docker** (con Docker Compose v2) y **make**. No hace falta instalar Java 
 | `make migrate` | Aplica las migraciones Flyway sin arrancar el servicio. |
 | `make clean` | Borra contenedores, volúmenes (datos) y la carpeta `target`. |
 | `make psql` / `make redis-cli` | Consolas de la base y de Redis. |
+| `make evento E="…"` | Publica un evento de prueba de ms-operaciones (ver abajo). |
 
 Puertos en el computador: servicio `8080`, PostgreSQL `5433` (DBeaver), Redis `6380` (RedisInsight), S3 `8333`.
 
@@ -36,7 +37,7 @@ Puertos en el computador: servicio `8080`, PostgreSQL `5433` (DBeaver), Redis `6
 | `POST /reportes/fotos/url` | Action 18 · JS 1.1 | ✔ |
 | `GET /ping`, `GET /health` | ADR-0016 | ✔ |
 | Resto de `docs/api.yml` (buscar por referencia, filtrar, bandeja sin luminaria, vincular, desvincular, identificar luminaria, anular, reclasificar, zonas, lote, importar catálogo) | JS 2.2, JS 4.2, JS 6.1 | Pendiente |
-| Consumidor de `eventos.operaciones` (programar, reparar, cerrar, reabrir) | Sagas 1 a 6 | Pendiente |
+| Consumidor de `eventos.operaciones` | Sagas 1, 2, 3, 4 y 6 | ✔ programar o rechazar, novedad de la visita, reparar o no aplicar, cerrar, reabrir y desprogramar |
 
 ## Probar a mano
 
@@ -88,8 +89,38 @@ Stream `eventos.reportes` de `redis-eventos` (ADR-0009). Cada mensaje tiene dos 
 |---|---|
 | `ReporteRegistrado` | Se guarda un reporte, principal o vinculado |
 | `ReportePriorizado` | Un vinculado sube la prioridad de su principal (5 o más vinculados, o riesgo eléctrico) |
+| `ReporteProgramado`, `ProgramacionRechazada`, `ReporteReparado`, `ReparacionNoAplicada`, `ReporteCerrado`, `ReporteReabierto`, `ReporteDesprogramado` | Respuesta a los eventos de ms-operaciones (ver abajo) |
 
 Los eventos se guardan en la tabla `outbox` en la misma transacción que el reporte, y un publicador los pasa al stream cada segundo, en orden. La entrega es *al menos una vez*: los consumidores descartan repetidos por `event_id`.
+
+## Eventos que escucha
+
+Stream `eventos.operaciones`, grupo de consumo `ms-reportes`. Retoma desde donde quedó si el servicio estuvo caído, procesa en orden (si un evento falla lo reintenta antes de seguir; a los 5 fallos lo copia a `eventos.fallidos`) y es idempotente (`evento_procesado` en la misma transacción). Solo aplica una transición si está permitida desde el estado actual y si el evento es de la orden que tiene el reporte (`reporte.orden_id`).
+
+| Llega | Si el reporte está | Pasa a | Publica |
+|---|---|---|---|
+| `RutaAsignada` | principal RECIBIDO con luminaria | PROGRAMADO | `ReporteProgramado` |
+| `RutaAsignada` | anulado, cerrado, vinculado, ya programado, sin luminaria o desconocido | sin cambio | `ProgramacionRechazada` (compensación C1) |
+| `VisitaSinReparacion` | PROGRAMADO | sin cambio; muestra la novedad | (nada) |
+| `OrdenReprogramada` | PROGRAMADO | sin cambio; quita la novedad | (nada) |
+| `ReparacionRegistrada` | PROGRAMADO | REPARADO | `ReporteReparado` |
+| `ReparacionRegistrada` | ANULADO, o la orden ya no es la suya | sin cambio | `ReparacionNoAplicada` |
+| `CierreAprobado` | REPARADO | CERRADO (programa el borrado del contacto a 6 meses) | `ReporteCerrado` |
+| `CierreRechazado` | REPARADO | PROGRAMADO | `ReporteReabierto` |
+| `OrdenCancelada` con `RETIRADA_POR_SUPERVISOR` | PROGRAMADO | RECIBIDO | `ReporteDesprogramado` |
+
+El historial guarda como actor a quien hizo el cambio en ms-operaciones (técnico, auditor o supervisor) y el `event_id` en `evento_origen_id`; los eventos que publica llevan ese `event_id` en `causation_id`.
+
+Para probar sin ms-operaciones, `make evento` escribe en el stream como lo haría él (REPORTE es el id del reporte: `make psql` y `SELECT id, radicado, estado FROM reporte;`):
+
+```bash
+make evento E="ruta 1 100"          # RutaAsignada: el reporte 1 queda PROGRAMADO con la orden 100
+make evento E="sinreparar 1 100"    # VisitaSinReparacion: novedad "En espera de material."
+make evento E="reparada 1 100 7"    # ReparacionRegistrada (visita 7): REPARADO
+make evento E="rechazada 1 100 7"   # CierreRechazado: vuelve a PROGRAMADO
+make evento E="aprobada 1 100 8"    # CierreAprobado (después de otra reparación): CERRADO
+make evento E="retirada 1 100"      # OrdenCancelada RETIRADA_POR_SUPERVISOR: vuelve a RECIBIDO
+```
 
 ## Decisiones de este servicio
 

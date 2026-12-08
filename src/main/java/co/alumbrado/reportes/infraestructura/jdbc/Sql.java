@@ -25,4 +25,14 @@ final class Sql {
         long valor = rs.getLong(columna);
         return rs.wasNull() ? null : valor;
     }
+
+    static Integer enteroONulo(ResultSet rs, String columna) throws SQLException {
+        int valor = rs.getInt(columna);
+        return rs.wasNull() ? null : valor;
+    }
+
+    static <E extends Enum<E>> E enumONulo(ResultSet rs, String columna, Class<E> tipo) throws SQLException {
+        String valor = rs.getString(columna);
+        return valor == null ? null : Enum.valueOf(tipo, valor);
+    }
 }
