@@ -26,12 +26,25 @@ spring:
   threads:
     virtual:
       enabled: true
+  servlet:
+    multipart:
+      # Importación del catálogo (Action 17): un CSV de postes de toda la ciudad cabe de sobra.
+      max-file-size: 10MB
+      max-request-size: 11MB
 
 eventos:
+  # Lo que publica este servicio (outbox → Redis Streams, ADR-0009).
   stream: eventos.reportes
   publicador:
     activo: true
     intervalo-ms: 1000
+  # Lo que escucha: los eventos de ms-operaciones, con su propio grupo de consumo (sagas 1 a 6).
+  consumo:
+    activo: true
+    stream: eventos.operaciones
+    grupo: ms-reportes
+    consumidor: ${HOSTNAME:ms-reportes-local}
+    intervalo-ms: 500
 
 s3:
   endpoint: ${S3_ENDPOINT:http://localhost:8333}

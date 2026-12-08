@@ -1,6 +1,9 @@
 package co.alumbrado.reportes.infraestructura.jdbc;
 
+import static co.alumbrado.reportes.infraestructura.jdbc.Sql.enteroONulo;
+import static co.alumbrado.reportes.infraestructura.jdbc.Sql.enumONulo;
 import static co.alumbrado.reportes.infraestructura.jdbc.Sql.instante;
+import static co.alumbrado.reportes.infraestructura.jdbc.Sql.largoONulo;
 import static co.alumbrado.reportes.infraestructura.jdbc.Sql.ts;
 
 import co.alumbrado.reportes.aplicacion.Identidad;
@@ -8,19 +11,39 @@ import co.alumbrado.reportes.aplicacion.ReporteRepositorio;
 import co.alumbrado.reportes.dominio.CierreAnterior;
 import co.alumbrado.reportes.dominio.ErrorDeNegocio;
 import co.alumbrado.reportes.dominio.EstadoReporte;
+import co.alumbrado.reportes.dominio.MotivoAnulacion;
 import co.alumbrado.reportes.dominio.PrincipalActivo;
 import co.alumbrado.reportes.dominio.Prioridad;
 import co.alumbrado.reportes.dominio.Radicado;
 import co.alumbrado.reportes.dominio.TipoFalla;
+import co.alumbrado.reportes.dominio.TipoReporte;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 /** Reportes, contacto e historial en db-reportes (ver migración V1). */
 @Repository
 public class JdbcReporteRepositorio implements ReporteRepositorio {
+
+    private static final Pattern UUID_VALIDO =
+            Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+
+    /** Columnas de ReporteBloqueado. El bloqueo es solo de la fila del reporte (FOR UPDATE OF r). */
+    private static final String SELECT_BLOQUEADO = """
+            SELECT r.id, r.radicado, r.tipo, r.principal_id, p.radicado AS principal_radicado,
+                   r.luminaria_id, l.codigo AS luminaria_codigo, r.estado, r.prioridad, r.vence_en, r.tipo_falla,
+                   r.zona_id, ST_Y(r.ubicacion::geometry) AS lat, ST_X(r.ubicacion::geometry) AS lon,
+                   r.reincidencia_de, r.orden_id, r.novedad, r.creado_en, r.version
+            FROM reporte r
+            LEFT JOIN reporte p ON p.id = r.principal_id
+            LEFT JOIN luminaria l ON l.id = r.luminaria_id
+            """;
 
     private final JdbcClient jdbc;
 
@@ -145,8 +168,9 @@ public class JdbcReporteRepositorio implements ReporteRepositorio {
                                   Identidad actor, Instant ocurridoEn) {
         jdbc.sql("""
                         INSERT INTO historial_estado (reporte_id, estado_anterior, estado_nuevo, motivo,
-                                                      actor_id, actor_rol, ocurrido_en)
-                        VALUES (:reporte, :anterior, :nuevo, :motivo, :actor_id, :actor_rol, :ocurrido_en)
+                                                      actor_id, actor_rol, evento_origen_id, ocurrido_en)
+                        VALUES (:reporte, :anterior, :nuevo, :motivo, :actor_id, :actor_rol,
+                                CAST(:evento AS uuid), :ocurrido_en)
                         """)
                 .param("reporte", reporteId)
                 .param("anterior", anterior == null ? null : anterior.name(), Types.VARCHAR)
@@ -154,6 +178,7 @@ public class JdbcReporteRepositorio implements ReporteRepositorio {
                 .param("motivo", motivo, Types.VARCHAR)
                 .param("actor_id", actor.actorId())
                 .param("actor_rol", actor.actorRol())
+                .param("evento", eventoOrigen(actor), Types.VARCHAR)
                 .param("ocurrido_en", ts(ocurridoEn), Types.TIMESTAMP_WITH_TIMEZONE)
                 .update();
     }
@@ -175,5 +200,194 @@ public class JdbcReporteRepositorio implements ReporteRepositorio {
                         EstadoReporte.valueOf(rs.getString("estado")), instante(rs, "ultimo_cambio"),
                         rs.getString("novedad")))
                 .optional();
+    }
+
+    // ---------- Cambios sobre un reporte existente ----------
+
+    @Override
+    public Optional<ReporteBloqueado> bloquear(Radicado radicado) {
+        return jdbc.sql(SELECT_BLOQUEADO + "WHERE r.radicado = :radicado FOR UPDATE OF r")
+                .param("radicado", radicado.valor())
+                .query(JdbcReporteRepositorio::aBloqueado)
+                .optional();
+    }
+
+    @Override
+    public Optional<ReporteBloqueado> bloquearPorId(long id) {
+        return jdbc.sql(SELECT_BLOQUEADO + "WHERE r.id = :id FOR UPDATE OF r")
+                .param("id", id)
+                .query(JdbcReporteRepositorio::aBloqueado)
+                .optional();
+    }
+
+    @Override
+    public List<ReporteBloqueado> bloquearVinculadosDe(long principalId) {
+        return jdbc.sql(SELECT_BLOQUEADO + "WHERE r.principal_id = :principal ORDER BY r.creado_en, r.id FOR UPDATE OF r")
+                .param("principal", principalId)
+                .query(JdbcReporteRepositorio::aBloqueado)
+                .list();
+    }
+
+    @Override
+    public int cambiarEstado(long id, EstadoReporte nuevo, Long ordenId, String novedad, int versionEsperada) {
+        return conVersion(jdbc.sql("""
+                        UPDATE reporte SET estado = :estado, orden_id = :orden, novedad = :novedad, version = version + 1
+                        WHERE id = :id AND version = :version AND tipo = 'PRINCIPAL'
+                        RETURNING version
+                        """)
+                .param("estado", nuevo.name())
+                .param("orden", ordenId, Types.BIGINT)
+                .param("novedad", novedad, Types.VARCHAR)
+                .param("id", id)
+                .param("version", versionEsperada));
+    }
+
+    @Override
+    public int cambiarNovedad(long id, String novedad, int versionEsperada) {
+        return conVersion(jdbc.sql("""
+                        UPDATE reporte SET novedad = :novedad, version = version + 1
+                        WHERE id = :id AND version = :version
+                        RETURNING version
+                        """)
+                .param("novedad", novedad, Types.VARCHAR)
+                .param("id", id)
+                .param("version", versionEsperada));
+    }
+
+    @Override
+    public int anular(long id, MotivoAnulacion motivo, int versionEsperada) {
+        return conVersion(jdbc.sql("""
+                        UPDATE reporte SET estado = 'ANULADO', motivo_anulacion = :motivo, novedad = NULL,
+                                           version = version + 1
+                        WHERE id = :id AND version = :version AND tipo = 'PRINCIPAL'
+                        RETURNING version
+                        """)
+                .param("motivo", motivo.name())
+                .param("id", id)
+                .param("version", versionEsperada));
+    }
+
+    @Override
+    public void anularVinculados(long principalId, MotivoAnulacion motivo) {
+        jdbc.sql("""
+                        UPDATE reporte SET motivo_anulacion = :motivo, version = version + 1
+                        WHERE principal_id = :principal
+                        """)
+                .param("motivo", motivo.name())
+                .param("principal", principalId)
+                .update();
+    }
+
+    @Override
+    public int vincular(long id, long principalId, Long luminariaId, int versionEsperada) {
+        return conVersion(jdbc.sql("""
+                        UPDATE reporte SET tipo = 'VINCULADO', principal_id = :principal, luminaria_id = :luminaria,
+                                           estado = NULL, prioridad = NULL, vence_en = NULL, novedad = NULL,
+                                           orden_id = NULL, version = version + 1
+                        WHERE id = :id AND version = :version
+                        RETURNING version
+                        """)
+                .param("principal", principalId)
+                .param("luminaria", luminariaId, Types.BIGINT)
+                .param("id", id)
+                .param("version", versionEsperada));
+    }
+
+    @Override
+    public int convertirEnPrincipal(long id, Long luminariaId, Integer zonaId, Prioridad prioridad, Instant venceEn,
+                                    Long reincidenciaDe, int versionEsperada) {
+        return conVersion(jdbc.sql("""
+                        UPDATE reporte SET tipo = 'PRINCIPAL', principal_id = NULL, luminaria_id = :luminaria,
+                                           zona_id = COALESCE(:zona, zona_id), estado = 'RECIBIDO',
+                                           prioridad = :prioridad, vence_en = :vence_en,
+                                           reincidencia_de = :reincidencia_de, motivo_anulacion = NULL,
+                                           novedad = NULL, orden_id = NULL, version = version + 1
+                        WHERE id = :id AND version = :version
+                        RETURNING version
+                        """)
+                .param("luminaria", luminariaId, Types.BIGINT)
+                .param("zona", zonaId, Types.INTEGER)
+                .param("prioridad", prioridad.name())
+                .param("vence_en", ts(venceEn), Types.TIMESTAMP_WITH_TIMEZONE)
+                .param("reincidencia_de", reincidenciaDe, Types.BIGINT)
+                .param("id", id)
+                .param("version", versionEsperada));
+    }
+
+    @Override
+    public int identificarLuminaria(long id, long luminariaId, int zonaId, Long reincidenciaDe, int versionEsperada) {
+        return conVersion(jdbc.sql("""
+                        UPDATE reporte SET luminaria_id = :luminaria, zona_id = :zona,
+                                           reincidencia_de = COALESCE(:reincidencia_de, reincidencia_de),
+                                           version = version + 1
+                        WHERE id = :id AND version = :version AND tipo = 'PRINCIPAL'
+                        RETURNING version
+                        """)
+                .param("luminaria", luminariaId)
+                .param("zona", zonaId)
+                .param("reincidencia_de", reincidenciaDe, Types.BIGINT)
+                .param("id", id)
+                .param("version", versionEsperada));
+    }
+
+    @Override
+    public void moverVinculados(long deId, long aId) {
+        jdbc.sql("""
+                        UPDATE reporte SET principal_id = :a, version = version + 1
+                        WHERE principal_id = :de AND id <> :a
+                        """)
+                .param("a", aId)
+                .param("de", deId)
+                .update();
+    }
+
+    @Override
+    public void programarBorradoContacto(long principalId, Instant eliminarDespuesDe) {
+        jdbc.sql("""
+                        UPDATE contacto_reportante SET eliminar_despues_de = :cuando
+                        WHERE reporte_id IN (SELECT id FROM reporte WHERE id = :principal OR principal_id = :principal)
+                        """)
+                .param("cuando", ts(eliminarDespuesDe), Types.TIMESTAMP_WITH_TIMEZONE)
+                .param("principal", principalId)
+                .update();
+    }
+
+    // ---------- Ayudas ----------
+
+    /** El reporte se bloqueó antes de cambiarlo, así que una versión distinta indica un error de programación. */
+    private static int conVersion(JdbcClient.StatementSpec sentencia) {
+        return sentencia.query(Integer.class)
+                .optional()
+                .orElseThrow(() -> ErrorDeNegocio.conflicto("CONFLICTO_CONCURRENTE",
+                        "El reporte cambió mientras se actualizaba. Intente de nuevo.", null));
+    }
+
+    private static String eventoOrigen(Identidad actor) {
+        String causa = actor.causationId();
+        return causa != null && UUID_VALIDO.matcher(causa).matches() ? causa : null;
+    }
+
+    private static ReporteBloqueado aBloqueado(ResultSet rs, int n) throws SQLException {
+        String principalRadicado = rs.getString("principal_radicado");
+        return new ReporteBloqueado(
+                rs.getLong("id"),
+                new Radicado(rs.getString("radicado")),
+                TipoReporte.valueOf(rs.getString("tipo")),
+                largoONulo(rs, "principal_id"),
+                principalRadicado,
+                largoONulo(rs, "luminaria_id"),
+                rs.getString("luminaria_codigo"),
+                enumONulo(rs, "estado", EstadoReporte.class),
+                enumONulo(rs, "prioridad", Prioridad.class),
+                instante(rs, "vence_en"),
+                TipoFalla.valueOf(rs.getString("tipo_falla")),
+                enteroONulo(rs, "zona_id"),
+                rs.getDouble("lat"),
+                rs.getDouble("lon"),
+                largoONulo(rs, "reincidencia_de"),
+                largoONulo(rs, "orden_id"),
+                rs.getString("novedad"),
+                instante(rs, "creado_en"),
+                rs.getInt("version"));
     }
 }

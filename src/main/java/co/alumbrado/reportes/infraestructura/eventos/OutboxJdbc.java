@@ -17,7 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Escribe el evento con el sobre común del catálogo de eventos en la tabla outbox. Debe correr dentro de la
- * transacción del cambio (MANDATORY): si no hay transacción, es un error de programación.
+ * transacción del cambio (MANDATORY): si no hay transacción, es un error de programación. Si el cambio lo causó un
+ * evento de ms-operaciones, causation_id lleva ese event_id.
  */
 @Component
 public class OutboxJdbc implements RegistroEventos {
@@ -50,7 +51,7 @@ public class OutboxJdbc implements RegistroEventos {
         sobre.put("actor_id", actor.actorId());
         sobre.put("actor_rol", actor.actorRol());
         sobre.put("correlation_id", actor.correlationId() != null ? actor.correlationId() : UUID.randomUUID().toString());
-        sobre.put("causation_id", null);
+        sobre.put("causation_id", actor.causationId());
         sobre.put("payload", payload);
 
         jdbc.sql("INSERT INTO outbox (id, tipo, entidad_id, sobre) VALUES (:id, :tipo, :entidad, CAST(:sobre AS jsonb))")
