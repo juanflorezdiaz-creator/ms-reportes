@@ -1,6 +1,7 @@
 package co.alumbrado.reportes.api;
 
 import co.alumbrado.reportes.dominio.ErrorDeNegocio;
+import co.alumbrado.reportes.dominio.LuminariaConPrincipalActivo;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,6 +15,8 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /** Traduce los errores al formato común {codigo, mensaje, detalle} (ADR-0016). */
@@ -30,7 +33,9 @@ public class ManejadorDeErrores {
             case NO_ENCONTRADO -> HttpStatus.NOT_FOUND;
             case CONFLICTO -> HttpStatus.CONFLICT;
         };
-        return ResponseEntity.status(estado).body(new ErrorRespuesta(e.codigo(), e.getMessage(), e.detalle()));
+        String radicadoPrincipal = e instanceof LuminariaConPrincipalActivo c ? c.radicadoPrincipal() : null;
+        return ResponseEntity.status(estado)
+                .body(new ErrorRespuesta(e.codigo(), e.getMessage(), e.detalle(), radicadoPrincipal));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -42,9 +47,14 @@ public class ManejadorDeErrores {
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
-            MissingServletRequestParameterException.class})
+            MissingServletRequestParameterException.class, MissingServletRequestPartException.class})
     ResponseEntity<ErrorRespuesta> formato(Exception e) {
         return invalidos("La petición no tiene el formato esperado.", null);
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<ErrorRespuesta> archivoGrande(MaxUploadSizeExceededException e) {
+        return invalidos("El archivo supera el tamaño máximo permitido.", "archivo");
     }
 
     /** Dos peticiones con la misma Idempotency-Key o el mismo radicado al mismo tiempo. */

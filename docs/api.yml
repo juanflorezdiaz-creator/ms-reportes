@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ms-reportes
-  version: 1.2.0-borrador
+  version: 1.3.0
   description: 'Registro y vinculación de reportes, catálogo de zonas y luminarias, prioridad, estado público y
     anulación. Es la fuente de verdad del estado del reporte.
 
@@ -80,8 +80,10 @@ paths:
       x-roles:
       - OPERADOR
       - SUPERVISOR
-      description: Se indica una de las tres referencias. Si el geocodificador falla, busca por las referencias
-        del catálogo.
+      description: 'Se indica una sola de las tres referencias. Busca en la dirección y el barrio de cada poste
+        del catálogo, sin tildes, signos ni mayúsculas y con las abreviaturas comunes escritas completas (cl → calle,
+        cra → carrera). El cruce se escribe como "Calle 5 con Carrera 38". Devuelve hasta 50 luminarias activas,
+        ordenadas por poste. El geocodificador previsto en el documento de queries todavía no existe.'
       parameters:
       - name: direccion
         in: query
@@ -167,6 +169,9 @@ paths:
       x-origen: Query 5 · JS 2.2
       x-roles:
       - OPERADOR
+      - SUPERVISOR
+      description: Principales en RECIBIDO con la luminaria pendiente de identificar, de mayor a menor prioridad y
+        luego por antigüedad (máximo 200).
       parameters:
       - $ref: '#/components/parameters/UsuarioId'
       - $ref: '#/components/parameters/UsuarioRol'
@@ -234,6 +239,13 @@ paths:
         required: false
         schema:
           $ref: '#/components/schemas/Prioridad'
+      - name: tipo
+        in: query
+        required: false
+        description: Sin este filtro incluye principales y vinculados; un vinculado muestra el estado, la prioridad
+          y el vencimiento de su principal
+        schema:
+          $ref: '#/components/schemas/TipoReporte'
       - name: pagina
         in: query
         required: false
@@ -579,8 +591,16 @@ paths:
       x-origen: Action 17 · JS 6.1
       x-roles:
       - ADMINISTRADOR
-      description: CSV de postes y luminarias o GeoJSON de zonas. Si falla la validación indica la fila y el motivo
-        (campo detalle).
+      description: 'Todo o nada: si una fila no es válida no se guarda nada y la respuesta indica la fila y el motivo
+        (campo detalle, por ejemplo "fila 3").
+
+
+        POSTES_LUMINARIAS_CSV: una fila por luminaria, separada por comas (o punto y coma, como exporta Excel en
+        español). Columnas obligatorias poste_codigo, lat, lon, zona_codigo, luminaria_codigo y tipo; opcionales
+        direccion, barrio y activa (true por defecto). La zona debe existir.
+
+
+        ZONAS_GEOJSON: FeatureCollection con properties.codigo, properties.nombre y geometría Polygon o MultiPolygon.'
       parameters:
       - $ref: '#/components/parameters/UsuarioId'
       - $ref: '#/components/parameters/UsuarioRol'
@@ -658,7 +678,9 @@ components:
       - codigo
       - mensaje
       description: 'Formato común de error (ADR-0016). Algunos códigos: DATOS_INVALIDOS, RADICADO_DESCONOCIDO, LUMINARIA_DESCONOCIDA,
-        ESTADO_INCOMPATIBLE, LUMINARIA_CON_PRINCIPAL_ACTIVO, IDEMPOTENCIA_CONFLICTO, IDENTIDAD_AUSENTE, ROL_NO_AUTORIZADO.'
+        ESTADO_INCOMPATIBLE, TIPO_INCOMPATIBLE, LUMINARIA_CON_PRINCIPAL_ACTIVO, LUMINARIA_DISTINTA, YA_VINCULADO,
+        NO_VINCULADO, PROMOCION_INVALIDA, ZONA_DESCONOCIDA, IMPORTACION_INVALIDA, IDEMPOTENCIA_CONFLICTO,
+        IDENTIDAD_AUSENTE, ROL_NO_AUTORIZADO, CONFLICTO_CONCURRENTE.'
       example:
         codigo: ESTADO_INCOMPATIBLE
         mensaje: Solo se puede anular un reporte RECIBIDO o PROGRAMADO.
@@ -721,6 +743,12 @@ components:
           type: string
           description: Radicado del principal activo. Solo aparece con sesión (operador o supervisor); el ciudadano
             sin sesión ve tiene_principal_activo pero no el radicado, que es la llave para consultar un reporte.
+        direccion:
+          type: string
+          description: Dirección del poste (solo en la búsqueda por referencia)
+        barrio:
+          type: string
+          description: Barrio del poste (solo en la búsqueda por referencia)
       required:
       - luminaria_codigo
       - poste_codigo
@@ -783,7 +811,19 @@ components:
           $ref: '#/components/schemas/Ubicacion'
         referencias:
           type: string
-          description: Direcciones o referencias dadas por la persona
+          nullable: true
+          description: Direcciones o referencias dadas por la persona (la descripción del reporte)
+        tipo_falla:
+          $ref: '#/components/schemas/TipoFalla'
+        prioridad:
+          $ref: '#/components/schemas/Prioridad'
+        zona:
+          type: string
+          nullable: true
+          description: Código de la zona del punto
+        creado_en:
+          type: string
+          format: date-time
       required:
       - radicado
       - ubicacion
@@ -1189,14 +1229,19 @@ components:
     Zona:
       type: object
       properties:
+        id:
+          type: integer
+          description: El mismo zona_id de los eventos; ms-operaciones lo usa en sus cuadrillas y en la sugerencia de rutas
         codigo:
           type: string
         nombre:
           type: string
       required:
+      - id
       - codigo
       - nombre
       example:
+        id: 1
         codigo: C19
         nombre: Comuna 19
   responses:

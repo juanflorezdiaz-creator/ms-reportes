@@ -45,7 +45,7 @@ public final class ReglasRegistro {
                 Optional.empty());
     }
 
-    static boolean esReincidencia(CierreAnterior cierre, Instant ahora) {
+    public static boolean esReincidencia(CierreAnterior cierre, Instant ahora) {
         return !cierre.cerradoEn().isBefore(ahora.minus(VENTANA_REINCIDENCIA));
     }
 }
