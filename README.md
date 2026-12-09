@@ -36,7 +36,17 @@ Puertos en el computador: servicio `8080`, PostgreSQL `5433` (DBeaver), Redis `6
 | `GET /reportes/{radicado}` | Query 3 · JS 1.2 | ✔ |
 | `POST /reportes/fotos/url` | Action 18 · JS 1.1 | ✔ |
 | `GET /ping`, `GET /health` | ADR-0016 | ✔ |
-| Resto de `docs/api.yml` (buscar por referencia, filtrar, bandeja sin luminaria, vincular, desvincular, identificar luminaria, anular, reclasificar, zonas, lote, importar catálogo) | JS 2.2, JS 4.2, JS 6.1 | Pendiente |
+| `GET /luminarias/buscar` | Query 2 · JS 2.1, JS 2.2 | ✔ por dirección, barrio o cruce, en las referencias del catálogo |
+| `GET /reportes` | Query 4 · JS 2.2, JS 4.2 | ✔ filtros por zona, estado, prioridad y tipo, paginado |
+| `GET /reportes/sin-luminaria` | Query 5 · JS 2.2 | ✔ bandeja del operador |
+| `GET /reportes/lote` | Composición del BFF | ✔ detalle de hasta 100 radicados en el orden pedido |
+| `POST /reportes/{radicado}/vincular` | Action 2 · JS 2.2 | ✔ recalcula la prioridad del principal |
+| `POST /reportes/{radicado}/desvincular` | Action 3 · JS 2.2 | ✔ queda principal en RECIBIDO; `ReporteDesvinculado` lleva `radicado` y `vence_en` |
+| `PUT /reportes/{radicado}/luminaria` | Action 4 · JS 2.2 | ✔ 409 con `radicado_principal` si la luminaria ya tiene un principal activo; reincidencia |
+| `POST /reportes/{radicado}/anular` | Action 5 · saga 4 | ✔ con sus vinculados, o promoviendo uno a principal |
+| `PUT /reportes/{radicado}/prioridad` | Action 6 · JS 4.2 | ✔ solo el supervisor |
+| `GET /zonas` | Catálogo | ✔ con `id` (el `zona_id` de los eventos y de ms-operaciones) |
+| `POST /catalogo/importaciones` | Action 17 · JS 6.1 | ✔ CSV de postes y luminarias o GeoJSON de zonas, todo o nada |
 | Consumidor de `eventos.operaciones` | Sagas 1, 2, 3, 4 y 6 | ✔ programar o rechazar, novedad de la visita, reparar o no aplicar, cerrar, reabrir y desprogramar |
 
 ## Probar a mano
@@ -88,7 +98,10 @@ Stream `eventos.reportes` de `redis-eventos` (ADR-0009). Cada mensaje tiene dos 
 | Evento | Cuándo |
 |---|---|
 | `ReporteRegistrado` | Se guarda un reporte, principal o vinculado |
-| `ReportePriorizado` | Un vinculado sube la prioridad de su principal (5 o más vinculados, o riesgo eléctrico) |
+| `ReportePriorizado` | Cambia la prioridad: un vinculado la sube, una reincidencia identificada o la reclasificación del supervisor |
+| `LuminariaIdentificada` | El operador identificó la luminaria (también al desvincular con luminaria o al promover) |
+| `ReporteVinculado` / `ReporteDesvinculado` | El operador vincula o separa un reporte, o se promueve un vinculado al anular |
+| `ReporteAnulado` | Se anuló un principal (con `vinculados_ids` y `orden_id`) |
 | `ReporteProgramado`, `ProgramacionRechazada`, `ReporteReparado`, `ReparacionNoAplicada`, `ReporteCerrado`, `ReporteReabierto`, `ReporteDesprogramado` | Respuesta a los eventos de ms-operaciones (ver abajo) |
 
 Los eventos se guardan en la tabla `outbox` en la misma transacción que el reporte, y un publicador los pasa al stream cada segundo, en orden. La entrega es *al menos una vez*: los consumidores descartan repetidos por `event_id`.
